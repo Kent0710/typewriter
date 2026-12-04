@@ -302,6 +302,16 @@ export class TypewriterController {
     return this.paperStack.isReading();
   }
 
+  public unlockAudio(): void {
+    this.sound.unlock();
+  }
+
+  public onVisibilityChange(visible: boolean): void {
+    if (visible) {
+      this.sound.handleVisibilityReturn();
+    }
+  }
+
   public closeReadingPage(): void {
     this.paperStack.closeReading();
   }

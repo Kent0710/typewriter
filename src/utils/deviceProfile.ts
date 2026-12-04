@@ -26,6 +26,7 @@ export interface DeviceProfile {
   readonly minDistance: number;
   readonly maxDistance: number;
   readonly portraitFov: number;
+  readonly maxAzimuth: number;
 }
 
 const DESKTOP_PROFILE: DeviceProfile = {
@@ -56,6 +57,7 @@ const DESKTOP_PROFILE: DeviceProfile = {
   minDistance: 1.8,
   maxDistance: 5.2,
   portraitFov: 44,
+  maxAzimuth: Math.PI * 0.36,
 };
 
 const MOBILE_PROFILE: DeviceProfile = {
@@ -86,6 +88,7 @@ const MOBILE_PROFILE: DeviceProfile = {
   minDistance: 2.2,
   maxDistance: 9.2,
   portraitFov: 54,
+  maxAzimuth: Math.PI * 0.28,
 };
 
 /**

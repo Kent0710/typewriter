@@ -121,10 +121,24 @@ if (profile.isMobile) {
 controls.enablePan = false;
 controls.minDistance = profile.minDistance;
 controls.maxDistance = profile.maxDistance;
-controls.minAzimuthAngle = -Math.PI * 0.36;
-controls.maxAzimuthAngle = Math.PI * 0.36;
+controls.minAzimuthAngle = -profile.maxAzimuth;
+controls.maxAzimuthAngle = profile.maxAzimuth;
 controls.minPolarAngle = Math.PI * 0.14;
 controls.maxPolarAngle = Math.PI * 0.46;
+
+const updateMobileOrbitBounds = (): void => {
+  const dist = Math.max(camera.position.distanceTo(controls.target), 0.1);
+  const safeAz = Math.min(profile.maxAzimuth, Math.asin(Math.min(1, 4.35 / dist)));
+  controls.minAzimuthAngle = -safeAz;
+  controls.maxAzimuthAngle = safeAz;
+
+  const maxCosPolar = Math.min(Math.cos(Math.PI * 0.14), (5.85 - controls.target.y) / dist);
+  controls.minPolarAngle = Math.acos(Math.max(0.1, Math.min(1, maxCosPolar)));
+};
+
+if (profile.isMobile) {
+  updateMobileOrbitBounds();
+}
 controls.update();
 
 const hemiLight = new THREE.HemisphereLight('#5c7eb2', '#331e10', 0.50);
@@ -238,6 +252,16 @@ const renderFrame = (): void => {
     renderer.render(scene, camera);
   }
 };
+
+const unlockAudio = (): void => {
+  typewriter.unlockAudio();
+};
+for (const ev of ['pointerdown', 'touchstart', 'touchend', 'click', 'keydown'] as const) {
+  window.addEventListener(ev, unlockAudio, { capture: true, passive: true });
+}
+document.addEventListener('visibilitychange', () => {
+  typewriter.onVisibilityChange(document.visibilityState === 'visible');
+});
 
 window.addEventListener('keydown', (e) => typewriter.onKeyDown(e));
 window.addEventListener('keyup', (e) => typewriter.onKeyUp(e));
@@ -369,6 +393,9 @@ function animate(now: number): void {
     wasMechanicallyActive = isMech;
   }
 
+  if (profile.isMobile) {
+    updateMobileOrbitBounds();
+  }
   controls.update();
   renderFrame();
 }
