@@ -71,6 +71,8 @@ const CinematicGradeShader = {
 const profile = getDeviceProfile();
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const pixelRatio = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio);
+let viewW = window.innerWidth;
+let viewH = window.innerHeight;
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
@@ -78,7 +80,7 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: profile.isMobile ? 'default' : 'high-performance',
 });
 renderer.setPixelRatio(pixelRatio);
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(viewW, viewH);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.04;
 renderer.shadowMap.enabled = true;
@@ -94,13 +96,20 @@ scene.fog = new THREE.FogExp2('#152236', 0.0255);
 scene.environment = createNightCottageEnvironment(renderer);
 scene.environmentIntensity = 0.65;
 
+const getActiveFov = (w: number, h: number): number =>
+  profile.isMobile && w / Math.max(h, 1) < 0.85 ? profile.portraitFov : 44;
+
 const camera = new THREE.PerspectiveCamera(
-  44,
-  window.innerWidth / window.innerHeight,
+  getActiveFov(viewW, viewH),
+  viewW / viewH,
   0.1,
   150
 );
-camera.position.set(0.0, 2.15, 4.25);
+if (profile.isMobile && viewW / Math.max(viewH, 1) < 0.85) {
+  camera.position.set(0.0, 2.75, 6.60);
+} else {
+  camera.position.set(0.0, 2.15, 4.25);
+}
 
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(0.0, 1.24, -0.45);
@@ -110,8 +119,8 @@ if (profile.isMobile) {
   controls.rotateSpeed = 0.72;
 }
 controls.enablePan = false;
-controls.minDistance = 1.8;
-controls.maxDistance = 5.2;
+controls.minDistance = profile.minDistance;
+controls.maxDistance = profile.maxDistance;
 controls.minAzimuthAngle = -Math.PI * 0.36;
 controls.maxAzimuthAngle = Math.PI * 0.36;
 controls.minPolarAngle = Math.PI * 0.14;
@@ -256,8 +265,8 @@ canvas.addEventListener('pointerup', (e) => {
   const dy = e.clientY - pointerDownPos.y;
   if (dx * dx + dy * dy > tapDistSq) return;
 
-  pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
-  pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  pointerNDC.x = (e.clientX / viewW) * 2 - 1;
+  pointerNDC.y = -(e.clientY / viewH) * 2 + 1;
   raycaster.setFromCamera(pointerNDC, camera);
 
   if (typewriter.isReadingPage()) {
@@ -276,8 +285,8 @@ canvas.addEventListener('pointermove', (e) => {
   if (profile.isMobile || e.pointerType === 'touch' || isPointerDown || e.buttons !== 0) {
     return;
   }
-  pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
-  pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  pointerNDC.x = (e.clientX / viewW) * 2 - 1;
+  pointerNDC.y = -(e.clientY / viewH) * 2 + 1;
   pointerMoved = true;
 });
 
@@ -293,19 +302,20 @@ canvas.addEventListener(
 );
 
 window.addEventListener('resize', () => {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
   const dpr = renderer.getPixelRatio();
-  camera.aspect = w / h;
+  camera.fov = getActiveFov(viewW, viewH);
+  camera.aspect = viewW / viewH;
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
+  renderer.setSize(viewW, viewH);
   if (composer && bloomPass && gradePass) {
-    composer.setSize(w, h);
-    bloomPass.setSize(Math.floor(w * 0.5), Math.floor(h * 0.5));
-    gradePass.uniforms.uResolution.value.set(w * dpr, h * dpr);
+    composer.setSize(viewW, viewH);
+    bloomPass.setSize(Math.floor(viewW * 0.5), Math.floor(viewH * 0.5));
+    gradePass.uniforms.uResolution.value.set(viewW * dpr, viewH * dpr);
   }
   if (mobileVignetteMat) {
-    mobileVignetteMat.uniforms.uAspect.value = w / Math.max(h, 1);
+    mobileVignetteMat.uniforms.uAspect.value = viewW / Math.max(viewH, 1);
   }
 });
 

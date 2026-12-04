@@ -23,6 +23,9 @@ export interface DeviceProfile {
   readonly steamCount: number;
   readonly wallInscriptionScale: number;
   readonly warmupFrames: number;
+  readonly minDistance: number;
+  readonly maxDistance: number;
+  readonly portraitFov: number;
 }
 
 const DESKTOP_PROFILE: DeviceProfile = {
@@ -50,6 +53,9 @@ const DESKTOP_PROFILE: DeviceProfile = {
   steamCount: 6,
   wallInscriptionScale: 1.0,
   warmupFrames: 2,
+  minDistance: 1.8,
+  maxDistance: 5.2,
+  portraitFov: 44,
 };
 
 const MOBILE_PROFILE: DeviceProfile = {
@@ -77,6 +83,9 @@ const MOBILE_PROFILE: DeviceProfile = {
   steamCount: 4,
   wallInscriptionScale: 0.5,
   warmupFrames: 1,
+  minDistance: 2.2,
+  maxDistance: 9.2,
+  portraitFov: 54,
 };
 
 /**

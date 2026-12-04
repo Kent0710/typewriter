@@ -702,7 +702,12 @@ export class PaperStackManager {
       .addScaledVector(this.tmpFwd, 2.40)
       .addScaledVector(this.tmpUp, -0.02);
     this.readCamTargetQuat.copy(camera.quaternion);
-    this.readCamTargetScale.set(0.58, 0.58, 0.58);
+    let fitScale = 0.58;
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const visHalfW = 2.40 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * camera.aspect;
+      fitScale = Math.min(0.58, (visHalfW * 0.86) / (SHEET_W * 0.5));
+    }
+    this.readCamTargetScale.set(fitScale, fitScale, fitScale);
   }
 
   private evalQuadBezier(
