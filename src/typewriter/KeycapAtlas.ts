@@ -3,10 +3,12 @@ import type { KeyConfig } from './types';
 
 export function createKeycapAtlasTexture(
   keys: KeyConfig[],
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  atlasSize = 2048
 ): THREE.CanvasTexture {
-  const size = 2048;
-  const tile = size / 8; // 256px per tile
+  const size = atlasSize;
+  const scale = size / 2048;
+  const tile = size / 8; // 256px desktop / 128px mobile per tile
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -26,7 +28,7 @@ export function createKeycapAtlasTexture(
     const cy = y0 + tile * 0.5;
 
     // Warm ivory radial gradient + subtle glass ring vignette
-    const grad = ctx.createRadialGradient(cx, cy - 18, 12, cx, cy, tile * 0.48);
+    const grad = ctx.createRadialGradient(cx, cy - 18 * scale, 12 * scale, cx, cy, tile * 0.48);
     grad.addColorStop(0.0, '#f8f2e2');
     grad.addColorStop(0.76, '#ebe0c6');
     grad.addColorStop(1.0, '#cfc0a0');
@@ -34,7 +36,7 @@ export function createKeycapAtlasTexture(
     ctx.fillRect(x0, y0, tile, tile);
 
     ctx.strokeStyle = 'rgba(70, 56, 40, 0.28)';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = Math.max(1.5, 4 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, tile * 0.42, 0, Math.PI * 2);
     ctx.stroke();
@@ -46,19 +48,19 @@ export function createKeycapAtlasTexture(
     if (!key.isPrintable) {
       // Special keys: TAB, LOCK, SHIFT, ←, ↵
       const label = key.primary;
-      const fontSize = label.length > 2 ? 46 : 84;
+      const fontSize = Math.round((label.length > 2 ? 46 : 84) * scale);
       ctx.font = `700 ${fontSize}px ${fontStack}`;
-      ctx.fillText(label, cx, cy + 2);
+      ctx.fillText(label, cx, cy + 2 * scale);
     } else if (/^[a-z]$/.test(key.primary)) {
       // Letter key: uppercase vintage typewriter keycap
-      ctx.font = `700 116px ${fontStack}`;
-      ctx.fillText(key.shifted, cx, cy + 4);
+      ctx.font = `700 ${Math.round(116 * scale)}px ${fontStack}`;
+      ctx.fillText(key.shifted, cx, cy + 4 * scale);
     } else {
       // Dual legend (numbers & punctuation)
-      ctx.font = `700 62px ${fontStack}`;
-      ctx.fillText(key.shifted, cx, cy - 42);
-      ctx.font = `700 68px ${fontStack}`;
-      ctx.fillText(key.primary, cx, cy + 42);
+      ctx.font = `700 ${Math.round(62 * scale)}px ${fontStack}`;
+      ctx.fillText(key.shifted, cx, cy - 42 * scale);
+      ctx.font = `700 ${Math.round(68 * scale)}px ${fontStack}`;
+      ctx.fillText(key.primary, cx, cy + 42 * scale);
     }
   }
 

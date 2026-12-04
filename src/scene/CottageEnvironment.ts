@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { ProceduralCandleFlame } from './ProceduralCandleFlame';
+import type { DeviceProfile } from '../utils/deviceProfile';
 
 const CLEAN_GLASS_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -71,22 +72,30 @@ export class CottageEnvironment {
 
   private rainLines: THREE.LineSegments | null = null;
   private rainPositions: Float32Array | null = null;
-  private readonly rainCount = 260;
+  private rainCount = 260;
 
   private steamParticles: SteamParticle[] = [];
   private smokeParticles: SmokeParticle[] = [];
   private chimneyOrigins: THREE.Vector3[] = [];
   private mugTopPos = new THREE.Vector3(-3.2, 0.60, 1.38);
 
-  public async load(scene: THREE.Scene, maxAnisotropy: number): Promise<void> {
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath('/draco/');
+  public async load(
+    scene: THREE.Scene,
+    maxAnisotropy: number,
+    profile: DeviceProfile,
+    sharedDracoLoader?: DRACOLoader
+  ): Promise<void> {
+    const dracoLoader = sharedDracoLoader ?? new DRACOLoader();
+    if (!sharedDracoLoader) {
+      dracoLoader.setDecoderPath('/draco/');
+    }
     const loader = new GLTFLoader();
     loader.setDRACOLoader(dracoLoader);
 
     const gltf = await loader.loadAsync('/models/cottage_scene.glb');
     const root = gltf.scene;
     this.root = root;
+    this.rainCount = profile.rainCount;
 
     const glassMat = new THREE.ShaderMaterial({
       vertexShader: CLEAN_GLASS_VERT,
@@ -96,7 +105,7 @@ export class CottageEnvironment {
       side: THREE.DoubleSide,
     });
 
-    const maxAniso = Math.min(8, maxAnisotropy);
+    const maxAniso = Math.min(profile.maxAnisoCap, maxAnisotropy);
     const configuredMats = new Set<THREE.Material>();
     let grassTemplate: THREE.Mesh | null = null;
     let groundMat: THREE.MeshStandardMaterial | null = null;
@@ -319,20 +328,22 @@ export class CottageEnvironment {
     }
 
     this.createDistantTerrain(scene, groundMat);
-    const houseCenters = this.createExtendedVillage(scene, origHouses);
-    this.createExtendedForest(scene, origTrees, houseCenters);
+    const houseCenters = this.createExtendedVillage(scene, origHouses, profile);
+    this.createExtendedForest(scene, origTrees, houseCenters, profile);
     this.createSillPlants(scene, origPlants);
-    this.createWallInscriptions(scene);
+    this.createWallInscriptions(scene, profile);
     this.createValleySmogLayers(scene);
     if (grassTemplate) {
-      this.createMeadowGrass(scene, grassTemplate, maxAniso);
+      this.createMeadowGrass(scene, grassTemplate, maxAniso, profile);
     }
     this.createRainCurtain(scene);
-    this.createSteamWisps(scene);
-    this.createChimneySmoke(scene);
+    this.createSteamWisps(scene, profile);
+    this.createChimneySmoke(scene, profile);
     this.createStreetlampHalos(scene);
 
-    dracoLoader.dispose();
+    if (!sharedDracoLoader) {
+      dracoLoader.dispose();
+    }
   }
 
   public getSparePaperMesh(): THREE.Mesh | null {
@@ -465,7 +476,8 @@ export class CottageEnvironment {
 
   private createExtendedVillage(
     scene: THREE.Scene,
-    origHouses: THREE.Object3D[]
+    origHouses: THREE.Object3D[],
+    profile: DeviceProfile
   ): Array<{ x: number; z: number }> {
     const houseCenters: Array<{ x: number; z: number }> = [];
     const byName = new Map<string, THREE.Object3D>();
@@ -534,7 +546,12 @@ export class CottageEnvironment {
       [2, 22.5, -41.5, -0.38, 1.20],
     ];
 
-    for (const [vIdx, x, z, rotY, scale] of extendedSpecs) {
+    const activeSpecs =
+      profile.extendedHouseLimit >= extendedSpecs.length
+        ? extendedSpecs
+        : extendedSpecs.slice(0, profile.extendedHouseLimit);
+
+    for (const [vIdx, x, z, rotY, scale] of activeSpecs) {
       const y = Math.max(-0.26, this.getValleyHeight(x, z)) - 0.18;
       buckets[vIdx].push(this.makePlacementMatrix(x, y, z, rotY, scale));
       houseCenters.push({ x, z });
@@ -554,7 +571,8 @@ export class CottageEnvironment {
   private createExtendedForest(
     scene: THREE.Scene,
     origTrees: THREE.Object3D[],
-    houseCenters: Array<{ x: number; z: number }>
+    houseCenters: Array<{ x: number; z: number }>,
+    profile: DeviceProfile
   ): void {
     const byName = new Map<string, THREE.Object3D>();
     for (const t of origTrees) {
@@ -681,7 +699,11 @@ export class CottageEnvironment {
       [17, -32.0, 32.0, -60.0, -40.0, 1.35, 1.85],
     ];
 
-    for (const [targetCount, xMin, xMax, zMin, zMax, scMin, scMax] of zones) {
+    for (const [rawCount, xMin, xMax, zMin, zMax, scMin, scMax] of zones) {
+      const targetCount =
+        profile.extendedTreeScale >= 1
+          ? rawCount
+          : Math.max(3, Math.round(rawCount * profile.extendedTreeScale));
       let added = 0;
       let guard = 0;
       while (added < targetCount && guard < 120) {
@@ -734,7 +756,7 @@ export class CottageEnvironment {
     }
   }
 
-  private createWallInscriptions(scene: THREE.Scene): void {
+  private createWallInscriptions(scene: THREE.Scene, profile: DeviceProfile): void {
     const inscriptions: Array<{ lines: string[]; x: number; y: number; z: number; tilt: number }> = [
       {
         lines: ['Write what', 'your soul', 'refuses to', 'forget.'],
@@ -753,23 +775,27 @@ export class CottageEnvironment {
     ];
 
     const geom = new THREE.PlaneGeometry(0.96, 1.24);
+    const cw = Math.round(512 * profile.wallInscriptionScale);
+    const ch = Math.round(640 * profile.wallInscriptionScale);
     for (const spec of inscriptions) {
       const canvas = document.createElement('canvas');
-      canvas.width = 512;
-      canvas.height = 640;
+      canvas.width = cw;
+      canvas.height = ch;
       const ctx = canvas.getContext('2d')!;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.save();
+      ctx.scale(profile.wallInscriptionScale, profile.wallInscriptionScale);
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = 'italic 600 48px Georgia, "Times New Roman", serif';
 
       const lineH = 78;
-      const startY = canvas.height * 0.5 - ((spec.lines.length - 1) * lineH) * 0.5;
+      const startY = 640 * 0.5 - ((spec.lines.length - 1) * lineH) * 0.5;
 
       for (let i = 0; i < spec.lines.length; i++) {
         const ly = startY + i * lineH;
-        const lx = canvas.width * 0.5 + Math.sin(i * 1.4) * 5;
+        const lx = 512 * 0.5 + Math.sin(i * 1.4) * 5;
         ctx.fillStyle = 'rgba(12, 8, 5, 0.72)';
         ctx.fillText(spec.lines[i], lx + 3, ly + 4);
         ctx.fillStyle = 'rgba(236, 217, 182, 0.92)';
@@ -781,13 +807,14 @@ export class CottageEnvironment {
       ctx.strokeStyle = 'rgba(222, 194, 145, 0.72)';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(canvas.width * 0.28, fy);
-      ctx.quadraticCurveTo(canvas.width * 0.5, fy + 14, canvas.width * 0.72, fy - 4);
+      ctx.moveTo(512 * 0.28, fy);
+      ctx.quadraticCurveTo(512 * 0.5, fy + 14, 512 * 0.72, fy - 4);
       ctx.stroke();
+      ctx.restore();
 
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
+      tex.anisotropy = Math.min(4, profile.maxAnisoCap);
 
       const mat = new THREE.MeshStandardMaterial({
         map: tex,
@@ -871,7 +898,8 @@ export class CottageEnvironment {
   private createMeadowGrass(
     scene: THREE.Scene,
     template: THREE.Mesh,
-    maxAniso: number
+    maxAniso: number,
+    profile: DeviceProfile
   ): void {
     const srcMat = (
       Array.isArray(template.material) ? template.material[0] : template.material
@@ -910,7 +938,7 @@ export class CottageEnvironment {
     };
     grassMat.needsUpdate = true;
 
-    const count = 1250;
+    const count = profile.grassCount;
     const inst = new THREE.InstancedMesh(template.geometry, grassMat, count);
     inst.castShadow = false;
     inst.receiveShadow = false;
@@ -997,7 +1025,7 @@ export class CottageEnvironment {
     scene.add(courtyardLight);
   }
 
-  private createChimneySmoke(scene: THREE.Scene): void {
+  private createChimneySmoke(scene: THREE.Scene, profile: DeviceProfile): void {
     if (this.chimneyOrigins.length === 0) return;
 
     const canvas = document.createElement('canvas');
@@ -1012,8 +1040,8 @@ export class CottageEnvironment {
     ctx.fillRect(0, 0, 64, 64);
 
     const tex = new THREE.CanvasTexture(canvas);
+    const count = profile.chimneySmokePerOrigin;
     for (const origin of this.chimneyOrigins) {
-      const count = 4;
       for (let i = 0; i < count; i++) {
         const mat = new THREE.SpriteMaterial({
           map: tex,
@@ -1067,7 +1095,7 @@ export class CottageEnvironment {
     scene.add(this.rainLines);
   }
 
-  private createSteamWisps(scene: THREE.Scene): void {
+  private createSteamWisps(scene: THREE.Scene, profile: DeviceProfile): void {
     const canvas = document.createElement('canvas');
     canvas.width = 64;
     canvas.height = 64;
@@ -1080,7 +1108,7 @@ export class CottageEnvironment {
     ctx.fillRect(0, 0, 64, 64);
 
     const tex = new THREE.CanvasTexture(canvas);
-    const count = 6;
+    const count = profile.steamCount;
     for (let i = 0; i < count; i++) {
       const mat = new THREE.SpriteMaterial({
         map: tex,

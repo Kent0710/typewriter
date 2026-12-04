@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { DeviceProfile } from '../utils/deviceProfile';
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vWorldDir;
@@ -41,7 +42,12 @@ const SKY_FRAG = /* glsl */ `
     float v = 0.0;
     float a = 0.5;
     mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 5; i++) {
+    #ifdef MOBILE_SKY
+      const int OCTAVES = 3;
+    #else
+      const int OCTAVES = 5;
+    #endif
+    for (int i = 0; i < OCTAVES; i++) {
       v += a * noise2(p);
       p = rot * p * 2.05;
       a *= 0.5;
@@ -91,10 +97,12 @@ const SKY_FRAG = /* glsl */ `
     // Multi-tier pinpoint background stars
     float s1 = starGrid(dir, 90.0, 0.956);
     float s2 = starGrid(dir, 165.0, 0.968);
-    float s3 = starGrid(dir, 250.0, 0.976) * (0.5 + galBand * 1.6);
     sky += vec3(0.90, 0.95, 1.0) * s1 * 1.55;
     sky += vec3(1.0, 0.94, 0.82) * s2 * 1.10;
-    sky += vec3(0.82, 0.90, 1.0) * s3 * 0.78;
+    #ifndef MOBILE_SKY
+      float s3 = starGrid(dir, 250.0, 0.976) * (0.5 + galBand * 1.6);
+      sky += vec3(0.82, 0.90, 1.0) * s3 * 0.78;
+    #endif
 
     // Drifting translucent moonlit night clouds
     vec2 cloudUv = dir.xz / (max(0.18, dir.y + 0.22)) * 0.85 + vec2(uTime * 0.008, uTime * 0.004);
@@ -167,7 +175,7 @@ export class NightSkySystem {
   private meteorStart = new THREE.Vector3();
   private meteorDir = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene, pixelRatio: number) {
+  constructor(scene: THREE.Scene, pixelRatio: number, profile: DeviceProfile) {
     // Positioned cleanly inside the upper-right arched window panes from default camera (0, 2.15, 4.25), behind extended valley
     const moonPos = new THREE.Vector3(13.90, 10.07, -68.00);
     const moonDir = moonPos.clone().normalize();
@@ -181,13 +189,15 @@ export class NightSkySystem {
       uPixelRatio: { value: pixelRatio },
     };
 
+    const skyFrag = profile.skyLowCost ? `#define MOBILE_SKY\n${SKY_FRAG}` : SKY_FRAG;
+
     // 1. Deep-space procedural dome (Milky Way + clouds + atmospheric Mie glow + horizon smog)
     const dome = new THREE.Mesh(
       new THREE.SphereGeometry(95, 32, 24),
       new THREE.ShaderMaterial({
         uniforms: this.skyUniforms,
         vertexShader: SKY_VERT,
-        fragmentShader: SKY_FRAG,
+        fragmentShader: skyFrag,
         side: THREE.BackSide,
         depthWrite: false,
         fog: false,
@@ -195,18 +205,17 @@ export class NightSkySystem {
     );
     scene.add(dome);
 
-    // 2. 1,400 Hero Spectral Twinkling Stars
-    this.createStarfield(scene);
+    // 2. Hero Spectral Twinkling Stars
+    this.createStarfield(scene, profile.starCount);
 
-    // 3. Hyper-Detailed Procedural Full Moon + Corona
-    this.createDetailedMoon(scene, moonPos);
+    // 3. Detailed Procedural Full Moon + Corona
+    this.createDetailedMoon(scene, moonPos, profile);
 
     // 4. Periodic Shooting Star
     this.createMeteor(scene);
   }
 
-  private createStarfield(scene: THREE.Scene): void {
-    const count = 1400;
+  private createStarfield(scene: THREE.Scene, count: number): void {
     const positions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -261,23 +270,29 @@ export class NightSkySystem {
     scene.add(stars);
   }
 
-  private createDetailedMoon(scene: THREE.Scene, moonPos: THREE.Vector3): void {
-    const size = 1024;
+  private createDetailedMoon(scene: THREE.Scene, moonPos: THREE.Vector3, profile: DeviceProfile): void {
+    const size = profile.moonTexSize;
+    const sScale = size / 1024;
     const albedoCanvas = document.createElement('canvas');
     albedoCanvas.width = size;
     albedoCanvas.height = size;
     const actx = albedoCanvas.getContext('2d')!;
 
-    const bumpCanvas = document.createElement('canvas');
-    bumpCanvas.width = size;
-    bumpCanvas.height = size;
-    const bctx = bumpCanvas.getContext('2d')!;
+    const buildBump = !profile.isMobile;
+    const bumpCanvas = buildBump ? document.createElement('canvas') : null;
+    if (bumpCanvas) {
+      bumpCanvas.width = size;
+      bumpCanvas.height = size;
+    }
+    const bctx = bumpCanvas ? bumpCanvas.getContext('2d')! : null;
 
     // Highland base regolith
     actx.fillStyle = '#dad7cf';
     actx.fillRect(0, 0, size, size);
-    bctx.fillStyle = '#808080';
-    bctx.fillRect(0, 0, size, size);
+    if (bctx) {
+      bctx.fillStyle = '#808080';
+      bctx.fillRect(0, 0, size, size);
+    }
 
     // Dark basaltic Lunar Maria (multi-lobe organic basins)
     const mariaSpots = [
@@ -290,7 +305,10 @@ export class NightSkySystem {
       [390, 560, 88, 0.28],
       [740, 330, 72, 0.34],
     ];
-    for (const [mx, my, mr, alpha] of mariaSpots) {
+    for (const [rx, ry, rr, alpha] of mariaSpots) {
+      const mx = rx * sScale;
+      const my = ry * sScale;
+      const mr = rr * sScale;
       const grad = actx.createRadialGradient(mx, my, mr * 0.15, mx, my, mr);
       grad.addColorStop(0.0, `rgba(74, 78, 86, ${alpha})`);
       grad.addColorStop(0.65, `rgba(92, 95, 102, ${alpha * 0.72})`);
@@ -300,32 +318,38 @@ export class NightSkySystem {
       actx.arc(mx, my, mr, 0, Math.PI * 2);
       actx.fill();
 
-      const bgrad = bctx.createRadialGradient(mx, my, 0, mx, my, mr);
-      bgrad.addColorStop(0.0, 'rgba(65, 65, 65, 0.45)');
-      bgrad.addColorStop(1.0, 'rgba(128, 128, 128, 0)');
-      bctx.fillStyle = bgrad;
-      bctx.beginPath();
-      bctx.arc(mx, my, mr, 0, Math.PI * 2);
-      bctx.fill();
+      if (bctx) {
+        const bgrad = bctx.createRadialGradient(mx, my, 0, mx, my, mr);
+        bgrad.addColorStop(0.0, 'rgba(65, 65, 65, 0.45)');
+        bgrad.addColorStop(1.0, 'rgba(128, 128, 128, 0)');
+        bctx.fillStyle = bgrad;
+        bctx.beginPath();
+        bctx.arc(mx, my, mr, 0, Math.PI * 2);
+        bctx.fill();
+      }
     }
 
     // Fine regolith stipple
-    for (let i = 0; i < 6500; i++) {
+    for (let i = 0; i < profile.moonStipples; i++) {
       const x = Math.random() * size;
       const y = Math.random() * size;
-      const r = 1 + Math.random() * 4;
+      const r = Math.max(1, (1 + Math.random() * 4) * sScale);
       const light = i % 2 === 0;
       actx.fillStyle = light ? 'rgba(246, 244, 238, 0.08)' : 'rgba(65, 66, 72, 0.09)';
       actx.fillRect(x, y, r, r);
-      bctx.fillStyle = light ? 'rgba(210, 210, 210, 0.10)' : 'rgba(55, 55, 55, 0.10)';
-      bctx.fillRect(x, y, r, r);
+      if (bctx) {
+        bctx.fillStyle = light ? 'rgba(210, 210, 210, 0.10)' : 'rgba(55, 55, 55, 0.10)';
+        bctx.fillRect(x, y, r, r);
+      }
     }
 
-    // 95 Multi-scale impact craters with bright rims & shadowed interiors
-    for (let i = 0; i < 95; i++) {
-      const cx = 60 + Math.random() * (size - 120);
-      const cy = 60 + Math.random() * (size - 120);
-      const cr = i < 12 ? 16 + Math.random() * 26 : 3 + Math.random() * 11;
+    // Multi-scale impact craters with bright rims & shadowed interiors
+    const craterMargin = 60 * sScale;
+    const majorThreshold = Math.round(12 * (profile.moonCraters / 95));
+    for (let i = 0; i < profile.moonCraters; i++) {
+      const cx = craterMargin + Math.random() * (size - craterMargin * 2);
+      const cy = craterMargin + Math.random() * (size - craterMargin * 2);
+      const cr = (i < majorThreshold ? 16 + Math.random() * 26 : 3 + Math.random() * 11) * sScale;
 
       const cg = actx.createRadialGradient(cx - cr * 0.18, cy - cr * 0.18, cr * 0.1, cx, cy, cr);
       cg.addColorStop(0.0, 'rgba(72, 74, 80, 0.42)');
@@ -337,45 +361,47 @@ export class NightSkySystem {
       actx.arc(cx, cy, cr, 0, Math.PI * 2);
       actx.fill();
 
-      const bg = bctx.createRadialGradient(cx, cy, cr * 0.1, cx, cy, cr);
-      bg.addColorStop(0.0, 'rgba(38, 38, 38, 0.72)');
-      bg.addColorStop(0.80, 'rgba(110, 110, 110, 0.35)');
-      bg.addColorStop(0.93, 'rgba(235, 235, 235, 0.65)');
-      bg.addColorStop(1.0, 'rgba(128, 128, 128, 0)');
-      bctx.fillStyle = bg;
-      bctx.beginPath();
-      bctx.arc(cx, cy, cr, 0, Math.PI * 2);
-      bctx.fill();
+      if (bctx) {
+        const bg = bctx.createRadialGradient(cx, cy, cr * 0.1, cx, cy, cr);
+        bg.addColorStop(0.0, 'rgba(38, 38, 38, 0.72)');
+        bg.addColorStop(0.80, 'rgba(110, 110, 110, 0.35)');
+        bg.addColorStop(0.93, 'rgba(235, 235, 235, 0.65)');
+        bg.addColorStop(1.0, 'rgba(128, 128, 128, 0)');
+        bctx.fillStyle = bg;
+        bctx.beginPath();
+        bctx.arc(cx, cy, cr, 0, Math.PI * 2);
+        bctx.fill();
+      }
     }
 
     // Tycho-style bright impact crater with radial ejecta rays
-    const tx = 485;
-    const ty = 690;
+    const tx = 485 * sScale;
+    const ty = 690 * sScale;
     actx.save();
     actx.strokeStyle = 'rgba(248, 248, 244, 0.22)';
     for (let rIdx = 0; rIdx < 16; rIdx++) {
       const ang = (rIdx / 16) * Math.PI * 2 + (rIdx % 2) * 0.14;
-      const len = 110 + (rIdx % 3) * 85;
-      actx.lineWidth = 1.5 + (rIdx % 3) * 1.4;
+      const len = (110 + (rIdx % 3) * 85) * sScale;
+      actx.lineWidth = Math.max(0.8, (1.5 + (rIdx % 3) * 1.4) * sScale);
       actx.beginPath();
-      actx.moveTo(tx + Math.cos(ang) * 10, ty + Math.sin(ang) * 10);
+      actx.moveTo(tx + Math.cos(ang) * 10 * sScale, ty + Math.sin(ang) * 10 * sScale);
       actx.lineTo(tx + Math.cos(ang) * len, ty + Math.sin(ang) * len);
       actx.stroke();
     }
     actx.fillStyle = 'rgba(255, 253, 248, 0.85)';
     actx.beginPath();
-    actx.arc(tx, ty, 11, 0, Math.PI * 2);
+    actx.arc(tx, ty, 11 * sScale, 0, Math.PI * 2);
     actx.fill();
     actx.restore();
 
     const moonAlbedo = new THREE.CanvasTexture(albedoCanvas);
     moonAlbedo.colorSpace = THREE.SRGBColorSpace;
-    const moonBump = new THREE.CanvasTexture(bumpCanvas);
+    const moonBump = bumpCanvas ? new THREE.CanvasTexture(bumpCanvas) : moonAlbedo;
 
     const moonMat = new THREE.MeshStandardMaterial({
       map: moonAlbedo,
       bumpMap: moonBump,
-      bumpScale: 0.08,
+      bumpScale: bumpCanvas ? 0.08 : 0.05,
       emissive: new THREE.Color('#dce8ff'),
       emissiveMap: moonAlbedo,
       emissiveIntensity: 1.45,
@@ -384,7 +410,8 @@ export class NightSkySystem {
       fog: false,
     });
 
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(4.14, 48, 36), moonMat);
+    const [segW, segH] = profile.moonSegments;
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(4.14, segW, segH), moonMat);
     moon.position.copy(moonPos);
     moon.rotation.y = -Math.PI * 0.55;
     scene.add(moon);

@@ -44,6 +44,13 @@ export function createNightCottageEnvironment(renderer: THREE.WebGLRenderer): TH
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(envScene, 0.06).texture;
+  envScene.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = obj as THREE.Mesh;
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+  });
   pmrem.dispose();
   return envTex;
 }
@@ -61,9 +68,8 @@ export class AtmosphericEffects {
   private readonly dustPos: Float32Array;
   private readonly motes: DustMote[] = [];
 
-  constructor(scene: THREE.Scene) {
-    // 36 Soft candlelit & moonlit dust motes along the left/right window flanks (clear of central paper backing)
-    const count = 36;
+  constructor(scene: THREE.Scene, count = 36) {
+    // Soft candlelit & moonlit dust motes along the left/right window flanks (clear of central paper backing)
     const pos = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? -1 : 1;

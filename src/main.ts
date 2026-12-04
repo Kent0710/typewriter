@@ -5,10 +5,12 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { TypewriterController } from './typewriter/TypewriterController';
 import { CottageEnvironment } from './scene/CottageEnvironment';
 import { NightSkySystem } from './scene/NightSkySystem';
 import { AtmosphericEffects, createNightCottageEnvironment } from './scene/CinematicLighting';
+import { getDeviceProfile } from './utils/deviceProfile';
 
 const CinematicGradeShader = {
   uniforms: {
@@ -66,20 +68,24 @@ const CinematicGradeShader = {
   `,
 };
 
+const profile = getDeviceProfile();
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
-const pixelRatio = Math.min(window.devicePixelRatio, 2);
+const pixelRatio = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio);
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: true,
-  powerPreference: 'high-performance',
+  powerPreference: profile.isMobile ? 'default' : 'high-performance',
 });
 renderer.setPixelRatio(pixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.04;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = profile.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+if (!profile.shadowAutoUpdate) {
+  renderer.shadowMap.autoUpdate = false;
+}
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#09111f');
@@ -99,7 +105,10 @@ camera.position.set(0.0, 2.15, 4.25);
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(0.0, 1.24, -0.45);
 controls.enableDamping = true;
-controls.dampingFactor = 0.065;
+controls.dampingFactor = profile.isMobile ? 0.09 : 0.065;
+if (profile.isMobile) {
+  controls.rotateSpeed = 0.72;
+}
 controls.enablePan = false;
 controls.minDistance = 1.8;
 controls.maxDistance = 5.2;
@@ -115,7 +124,7 @@ scene.add(hemiLight);
 const warmKeyLight = new THREE.DirectionalLight('#ffb66e', 2.0);
 warmKeyLight.position.set(-2.8, 4.2, 3.0);
 warmKeyLight.castShadow = true;
-warmKeyLight.shadow.mapSize.set(2048, 2048);
+warmKeyLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
 warmKeyLight.shadow.camera.near = 1.0;
 warmKeyLight.shadow.camera.far = 14.0;
 warmKeyLight.shadow.camera.left = -4.4;
@@ -130,64 +139,122 @@ const lunarRimLight = new THREE.DirectionalLight('#9bc4ff', 1.25);
 lunarRimLight.position.set(2.6, 5.2, -7.5);
 scene.add(lunarRimLight);
 
-const nightSky = new NightSkySystem(scene, pixelRatio);
-const atmosphere = new AtmosphericEffects(scene);
+const nightSky = new NightSkySystem(scene, pixelRatio, profile);
+const atmosphere = new AtmosphericEffects(scene, profile.dustCount);
 
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
-const typewriter = new TypewriterController(maxAniso);
+const typewriter = new TypewriterController(maxAniso, profile);
 const cottage = new CottageEnvironment();
 
-// Optimized Post-Processing Pipeline (MSAA HalfFloat -> Subtle High-Threshold Bloom -> ACES Output -> sRGB Vignette/Grain/CA)
-const renderTarget = new THREE.WebGLRenderTarget(
-  window.innerWidth * pixelRatio,
-  window.innerHeight * pixelRatio,
-  {
-    type: THREE.HalfFloatType,
-    samples: renderer.capabilities.isWebGL2 ? 4 : 0,
+// Conditional rendering pipeline:
+// - Desktop: full HalfFloat MSAA EffectComposer (UnrealBloom + ACES Output + Vignette/Grain/CA)
+// - Mobile: direct WebGLRender single pass + lightweight clip-space radial vignette quad
+let composer: EffectComposer | null = null;
+let bloomPass: UnrealBloomPass | null = null;
+let gradePass: ShaderPass | null = null;
+let mobileVignetteMat: THREE.ShaderMaterial | null = null;
+
+if (profile.usePostProcessing) {
+  const renderTarget = new THREE.WebGLRenderTarget(
+    window.innerWidth * pixelRatio,
+    window.innerHeight * pixelRatio,
+    {
+      type: THREE.HalfFloatType,
+      samples: renderer.capabilities.isWebGL2 ? 4 : 0,
+    }
+  );
+  composer = new EffectComposer(renderer, renderTarget);
+  composer.setPixelRatio(pixelRatio);
+  composer.setSize(window.innerWidth, window.innerHeight);
+
+  const renderPass = new RenderPass(scene, camera);
+  composer.addPass(renderPass);
+
+  bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
+    0.13,
+    0.35,
+    1.35
+  );
+  composer.addPass(bloomPass);
+
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
+
+  gradePass = new ShaderPass(CinematicGradeShader);
+  gradePass.uniforms.uResolution.value.set(
+    window.innerWidth * pixelRatio,
+    window.innerHeight * pixelRatio
+  );
+  composer.addPass(gradePass);
+} else {
+  mobileVignetteMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uAspect: { value: window.innerWidth / Math.max(window.innerHeight, 1) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uAspect;
+      varying vec2 vUv;
+      void main() {
+        vec2 focusDelta = (vUv - vec2(0.5, 0.42)) * vec2(mix(1.0, uAspect, 0.24), 1.08);
+        float focusDist = length(focusDelta);
+        float focusMask = pow(smoothstep(0.95, 0.28, focusDist), 1.15);
+        float darkAlpha = (1.0 - focusMask) * 0.68;
+        gl_FragColor = vec4(0.0, 0.0, 0.0, darkAlpha);
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false,
+  });
+  const vigMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mobileVignetteMat);
+  vigMesh.frustumCulled = false;
+  vigMesh.renderOrder = 999;
+  scene.add(vigMesh);
+}
+
+const renderFrame = (): void => {
+  if (composer) {
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
   }
-);
-const composer = new EffectComposer(renderer, renderTarget);
-composer.setPixelRatio(pixelRatio);
-composer.setSize(window.innerWidth, window.innerHeight);
-
-const renderPass = new RenderPass(scene, camera);
-composer.addPass(renderPass);
-
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
-  0.13,
-  0.35,
-  1.35
-);
-composer.addPass(bloomPass);
-
-const outputPass = new OutputPass();
-composer.addPass(outputPass);
-
-const gradePass = new ShaderPass(CinematicGradeShader);
-gradePass.uniforms.uResolution.value.set(
-  window.innerWidth * pixelRatio,
-  window.innerHeight * pixelRatio
-);
-composer.addPass(gradePass);
+};
 
 window.addEventListener('keydown', (e) => typewriter.onKeyDown(e));
 window.addEventListener('keyup', (e) => typewriter.onKeyUp(e));
 
-// Throttled 3D raycast click & hover feedback
+// Throttled 3D raycast click & hover feedback (zero raycasting during touch/mouse drag)
 const raycaster = new THREE.Raycaster();
 const pointerNDC = new THREE.Vector2();
 let pointerDownPos = { x: 0, y: 0 };
 let pointerMoved = false;
+let isPointerDown = false;
+const tapDistSq = profile.isMobile ? 64 : 36;
 
 canvas.addEventListener('pointerdown', (e) => {
+  isPointerDown = true;
   pointerDownPos = { x: e.clientX, y: e.clientY };
 });
 
+canvas.addEventListener('pointercancel', () => {
+  isPointerDown = false;
+});
+
 canvas.addEventListener('pointerup', (e) => {
+  isPointerDown = false;
   const dx = e.clientX - pointerDownPos.x;
   const dy = e.clientY - pointerDownPos.y;
-  if (dx * dx + dy * dy > 36) return;
+  if (dx * dx + dy * dy > tapDistSq) return;
 
   pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
   pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
@@ -206,6 +273,9 @@ canvas.addEventListener('pointerup', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
+  if (profile.isMobile || e.pointerType === 'touch' || isPointerDown || e.buttons !== 0) {
+    return;
+  }
   pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
   pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
   pointerMoved = true;
@@ -229,13 +299,21 @@ window.addEventListener('resize', () => {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
-  composer.setSize(w, h);
-  bloomPass.setSize(Math.floor(w * 0.5), Math.floor(h * 0.5));
-  gradePass.uniforms.uResolution.value.set(w * dpr, h * dpr);
+  if (composer && bloomPass && gradePass) {
+    composer.setSize(w, h);
+    bloomPass.setSize(Math.floor(w * 0.5), Math.floor(h * 0.5));
+    gradePass.uniforms.uResolution.value.set(w * dpr, h * dpr);
+  }
+  if (mobileVignetteMat) {
+    mobileVignetteMat.uniforms.uAspect.value = w / Math.max(h, 1);
+  }
 });
 
 let lastTime = performance.now();
 let smoothDt = 1 / 60;
+let wasMechanicallyActive = false;
+let shadowFrameSkip = 0;
+
 function animate(now: number): void {
   requestAnimationFrame(animate);
   const rawDt = Math.min(0.05, Math.max(0.0001, (now - lastTime) * 0.001));
@@ -263,10 +341,26 @@ function animate(now: number): void {
   cottage.update(smoothDt, elapsed);
   nightSky.update(smoothDt, elapsed);
   atmosphere.update(elapsed);
-  gradePass.uniforms.uTime.value = elapsed;
+  if (gradePass) {
+    gradePass.uniforms.uTime.value = elapsed;
+  }
+
+  if (!profile.shadowAutoUpdate) {
+    const isMech = typewriter.isMechanicallyActive();
+    if (isMech) {
+      if (shadowFrameSkip === 0) {
+        renderer.shadowMap.needsUpdate = true;
+      }
+      shadowFrameSkip = (shadowFrameSkip + 1) & 1;
+    } else if (wasMechanicallyActive) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowFrameSkip = 0;
+    }
+    wasMechanicallyActive = isMech;
+  }
 
   controls.update();
-  composer.render();
+  renderFrame();
 }
 
 const loaderEl = document.getElementById('loader');
@@ -277,10 +371,15 @@ const setLoadProgress = (pct: number): void => {
 
 async function initApp(): Promise<void> {
   setLoadProgress(20);
+  const sharedDraco = new DRACOLoader();
+  sharedDraco.setDecoderPath('/draco/');
+  sharedDraco.setWorkerLimit(profile.dracoWorkerLimit);
+
   await Promise.all([
-    typewriter.load(scene, renderer),
-    cottage.load(scene, maxAniso),
+    typewriter.load(scene, renderer, sharedDraco),
+    cottage.load(scene, maxAniso, profile, sharedDraco),
   ]);
+  sharedDraco.dispose();
   setLoadProgress(65);
 
   typewriter.bindEnvironment(
@@ -292,7 +391,7 @@ async function initApp(): Promise<void> {
     }
   );
 
-  // Precompile shaders & warm up composer render targets behind the loader before revealing the scene
+  // Precompile shaders & warm up render targets behind the loader before revealing the scene
   const rWithCompile = renderer as THREE.WebGLRenderer & {
     compileAsync?: (s: THREE.Scene, c: THREE.Camera) => Promise<void>;
   };
@@ -308,8 +407,10 @@ async function initApp(): Promise<void> {
   nightSky.update(1 / 60, 0);
   atmosphere.update(0);
   controls.update();
-  composer.render();
-  composer.render();
+  renderer.shadowMap.needsUpdate = true;
+  for (let i = 0; i < profile.warmupFrames; i++) {
+    renderFrame();
+  }
   setLoadProgress(100);
 
   lastTime = performance.now();

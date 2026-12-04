@@ -7,6 +7,7 @@ import { PaperSystem, type InkColor } from './PaperSystem';
 import { PaperStackManager } from './PaperStackManager';
 import { SoundEngine } from './SoundEngine';
 import type { KeyConfig, TypewriterConfig } from './types';
+import type { DeviceProfile } from '../utils/deviceProfile';
 
 const CONFIG = rawConfig as TypewriterConfig;
 
@@ -35,8 +36,10 @@ interface TypebarAnimState {
 export class TypewriterController {
   private readonly cfg = CONFIG.constants;
   private readonly sound = new SoundEngine();
+  private readonly profile: DeviceProfile;
   private readonly paper: PaperSystem;
   private readonly paperStack: PaperStackManager;
+  private mechanicallyActive = false;
 
   public root: THREE.Object3D | null = null;
   private activeCamera: THREE.Camera | null = null;
@@ -85,9 +88,14 @@ export class TypewriterController {
   private targetInkLeverAngle = -0.18;
   private basketShift = 0;
 
-  constructor(maxAnisotropy: number) {
-    this.paper = new PaperSystem(this.cfg, maxAnisotropy);
-    this.paperStack = new PaperStackManager(this.paper, this.sound, maxAnisotropy);
+  constructor(maxAnisotropy: number, profile: DeviceProfile) {
+    this.profile = profile;
+    const cappedAniso = Math.min(profile.maxAnisoCap, maxAnisotropy);
+    this.paper = new PaperSystem(this.cfg, cappedAniso, {
+      canvasScale: profile.paperCanvasScale,
+      skipFallbackTexture: profile.isMobile,
+    });
+    this.paperStack = new PaperStackManager(this.paper, this.sound, cappedAniso);
     this.feedLength = this.cfg.initialFeed;
     this.targetFeedLength = this.cfg.initialFeed;
     this.carriageX = this.computeCarriageX(0);
@@ -107,12 +115,18 @@ export class TypewriterController {
     return this.cfg.paperWidth * 0.5 - this.cfg.marginX - col * this.cfg.charPitch;
   }
 
-  public async load(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Promise<void> {
+  public async load(
+    scene: THREE.Scene,
+    renderer: THREE.WebGLRenderer,
+    sharedDracoLoader?: DRACOLoader
+  ): Promise<void> {
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
     this.paper.bindRenderer(renderer);
 
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath('/draco/');
+    const dracoLoader = sharedDracoLoader ?? new DRACOLoader();
+    if (!sharedDracoLoader) {
+      dracoLoader.setDecoderPath('/draco/');
+    }
 
     const loader = new GLTFLoader();
     loader.setDRACOLoader(dracoLoader);
@@ -121,8 +135,12 @@ export class TypewriterController {
     const root = gltf.scene;
     this.root = root;
 
-    const keycapTex = createKeycapAtlasTexture(CONFIG.keys, maxAnisotropy);
-    const maxAniso = Math.min(8, maxAnisotropy);
+    const maxAniso = Math.min(this.profile.maxAnisoCap, maxAnisotropy);
+    const keycapTex = createKeycapAtlasTexture(
+      CONFIG.keys,
+      maxAniso,
+      this.profile.keycapAtlasSize
+    );
     const enhancedMats = new Set<THREE.Material>();
 
     const keyConfigMap = new Map<string, KeyConfig>();
@@ -227,7 +245,9 @@ export class TypewriterController {
     }
 
     scene.add(root);
-    dracoLoader.dispose();
+    if (!sharedDracoLoader) {
+      dracoLoader.dispose();
+    }
   }
 
   private registerInteractable(
@@ -731,16 +751,24 @@ export class TypewriterController {
     this.sound.playInkToggle();
   }
 
+  public isMechanicallyActive(): boolean {
+    return this.mechanicallyActive;
+  }
+
   public update(dt: number, camera?: THREE.Camera): void {
     if (camera) {
       this.activeCamera = camera;
     }
     const clampedDt = Math.min(dt, 0.05);
+    let active = false;
 
     // 1. Keycap depression & release (frame-rate-independent exponential smoothing)
     for (const key of this.keysByCode.values()) {
       if (key.tapTimer > 0) {
         key.tapTimer = Math.max(0, key.tapTimer - clampedDt);
+      }
+      if (key.heldPhysical || key.tapTimer > 0 || key.pressAmount > 0.005) {
+        active = true;
       }
       const targetPress = key.heldPhysical || key.tapTimer > 0 ? 1 : 0;
       const speed = targetPress > key.pressAmount ? 38 : 22;
@@ -751,6 +779,9 @@ export class TypewriterController {
     // 2. Basket shift animation
     const shiftActive = this.shiftLeftHeld || this.shiftRightHeld || this.capsLockOn;
     const targetBasket = shiftActive ? -0.026 : 0;
+    if (Math.abs(targetBasket - this.basketShift) > 0.001) {
+      active = true;
+    }
     this.basketShift += (targetBasket - this.basketShift) * (1 - Math.exp(-24 * clampedDt));
     if (this.typeBasket) {
       this.typeBasket.position.y = this.typeBasketRestY + this.basketShift;
@@ -766,6 +797,7 @@ export class TypewriterController {
 
     for (const tb of this.typebars) {
       if (tb.phase === 'idle') continue;
+      active = true;
       tb.elapsed += clampedDt;
 
       if (tb.phase === 'strike') {
@@ -833,12 +865,16 @@ export class TypewriterController {
     }
 
     // 6. Carriage X & Return Lever
+    if (Math.abs(this.targetCarriageX - this.carriageX) > 0.001) {
+      active = true;
+    }
     this.carriageX += (this.targetCarriageX - this.carriageX) * (1 - Math.exp(-22 * clampedDt));
     if (this.carriage) {
       this.carriage.position.x = this.carriageX;
     }
 
     if (this.returnLeverAnim > 0) {
+      active = true;
       this.returnLeverAnim = Math.max(0, this.returnLeverAnim - clampedDt * 4.5);
     }
     if (this.returnLever) {
@@ -847,6 +883,9 @@ export class TypewriterController {
     }
 
     // 7. Ink selector lever
+    if (Math.abs(this.targetInkLeverAngle - this.inkLeverAngle) > 0.001) {
+      active = true;
+    }
     this.inkLeverAngle += (this.targetInkLeverAngle - this.inkLeverAngle) * (1 - Math.exp(-20 * clampedDt));
     if (this.inkLever) {
       this.inkLever.rotation.x = this.inkLeverAngle;
@@ -855,9 +894,13 @@ export class TypewriterController {
     // 8. Platen rotation & Paper feed
     const controlledFeed = this.paperStack.getControlledFeedLength();
     if (controlledFeed !== null) {
+      active = true;
       this.feedLength = controlledFeed;
       this.targetFeedLength = controlledFeed;
     } else {
+      if (Math.abs(this.targetFeedLength - this.feedLength) > 0.001) {
+        active = true;
+      }
       this.feedLength += (this.targetFeedLength - this.feedLength) * (1 - Math.exp(-18 * clampedDt));
     }
     this.paper.setFeedLength(this.feedLength);
@@ -867,5 +910,10 @@ export class TypewriterController {
       const deltaFeed = this.feedLength - this.cfg.initialFeed;
       this.platen.rotation.x = -deltaFeed / this.cfg.platenR;
     }
+
+    if (this.paperStack.isSwapping() || this.paperStack.isReading()) {
+      active = true;
+    }
+    this.mechanicallyActive = active;
   }
 }

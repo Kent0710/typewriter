@@ -5,8 +5,8 @@ export type InkColor = 'black' | 'red';
 
 export class PaperSystem {
   private readonly cfg: TypewriterConstants;
-  private readonly canvasWidth = 1024;
-  private readonly canvasHeight = 1320;
+  private readonly canvasWidth: number;
+  private readonly canvasHeight: number;
   private readonly baseCanvas: HTMLCanvasElement;
   private readonly inkCanvas: HTMLCanvasElement;
   private readonly inkCtx: CanvasRenderingContext2D;
@@ -19,7 +19,7 @@ export class PaperSystem {
   public parchmentColor = new THREE.Color(0xffffff);
   public parchmentRoughness = 0.90;
 
-  // Frame-batched GPU upload flag for 1024x1320 non-mipmapped ink canvas
+  // Frame-batched GPU upload flag for non-mipmapped ink canvas
   private dirtyTexture = false;
 
   private mesh: THREE.Mesh | null = null;
@@ -28,14 +28,27 @@ export class PaperSystem {
   private flutterVel = 0;
   private needsGeometryUpdate = false;
 
-  constructor(cfg: TypewriterConstants, maxAnisotropy: number) {
+  constructor(
+    cfg: TypewriterConstants,
+    maxAnisotropy: number,
+    options?: { canvasScale?: number; skipFallbackTexture?: boolean }
+  ) {
     this.cfg = cfg;
     this.currentFeed = cfg.initialFeed;
+    const scale = options?.canvasScale ?? 1;
+    this.canvasWidth = Math.round(1024 * scale);
+    this.canvasHeight = Math.round(1320 * scale);
 
     this.baseCanvas = document.createElement('canvas');
     this.baseCanvas.width = this.canvasWidth;
     this.baseCanvas.height = this.canvasHeight;
-    this.renderPaperBase(this.baseCanvas.getContext('2d')!);
+    const baseCtx = this.baseCanvas.getContext('2d')!;
+    if (options?.skipFallbackTexture) {
+      baseCtx.fillStyle = '#c8b082';
+      baseCtx.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
+    } else {
+      this.renderPaperBase(baseCtx);
+    }
 
     this.inkCanvas = document.createElement('canvas');
     this.inkCanvas.width = this.canvasWidth;
@@ -53,7 +66,7 @@ export class PaperSystem {
     this.texture.anisotropy = Math.min(8, maxAnisotropy);
     this.texture.needsUpdate = true;
 
-    this.bumpTexture = this.createPaperBumpTexture();
+    this.bumpTexture = options?.skipFallbackTexture ? null : this.createPaperBumpTexture();
   }
 
   public bindRenderer(renderer: THREE.WebGLRenderer): void {
@@ -125,7 +138,7 @@ export class PaperSystem {
       mat.normalMap = this.parchmentNormalMap;
       mat.normalScale.copy(this.parchmentNormalScale);
       mat.bumpMap = null;
-    } else {
+    } else if (this.bumpTexture) {
       mat.bumpMap = this.bumpTexture;
       mat.bumpScale = 0.0035;
     }
