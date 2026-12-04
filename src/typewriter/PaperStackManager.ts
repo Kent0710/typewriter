@@ -109,15 +109,23 @@ export class PaperStackManager {
   private readonly reloadStartQuat = new THREE.Quaternion();
   private readonly reloadEndQuat = new THREE.Quaternion();
 
-  // Reading mode state & directional slide transitions
+  // Reading mode state & directional slide transitions (dedicated display meshes prevent desk flicker)
+  private readonly readActiveMesh: THREE.Mesh;
+  private readonly readOutgoingMesh: THREE.Mesh;
   private readStage: ReadStage = 'idle';
   private readElapsed = 0;
   private readingPageIndex = -1;
-  private outgoingPageIndex = -1;
+  private liftedDeskIndex = -1;
   private slideDir: -1 | 1 = 1;
+  private readVisHalfW = 1.72;
+  private readSlideOffset = 2.65;
   private readonly readAnimStartPos = new THREE.Vector3();
   private readonly readAnimStartQuat = new THREE.Quaternion();
   private readonly readAnimStartScale = new THREE.Vector3(1, 1, 1);
+  private readonly readOutStartPos = new THREE.Vector3();
+  private readonly readOutStartQuat = new THREE.Quaternion();
+  private readonly readOutStartScale = new THREE.Vector3(0.58, 0.58, 0.58);
+  private readOutStartEmissive = 0.26;
   private readonly readCamTargetPos = new THREE.Vector3();
   private readonly readCamTargetQuat = new THREE.Quaternion();
   private readonly readCamTargetScale = new THREE.Vector3(0.58, 0.58, 0.58);
@@ -165,6 +173,22 @@ export class PaperStackManager {
     this.ejectMesh.castShadow = true;
     this.ejectMesh.receiveShadow = false;
     this.ejectMesh.frustumCulled = false;
+
+    const readActiveMat = this.createSheetMaterial(this.blankTexture, 0.0);
+    this.readActiveMesh = new THREE.Mesh(this.flatGeom, readActiveMat);
+    this.readActiveMesh.visible = false;
+    this.readActiveMesh.castShadow = false;
+    this.readActiveMesh.receiveShadow = false;
+    this.readActiveMesh.frustumCulled = false;
+    this.readActiveMesh.matrixAutoUpdate = false;
+
+    const readOutMat = this.createSheetMaterial(this.blankTexture, 0.0);
+    this.readOutgoingMesh = new THREE.Mesh(this.flatGeom, readOutMat);
+    this.readOutgoingMesh.visible = false;
+    this.readOutgoingMesh.castShadow = false;
+    this.readOutgoingMesh.receiveShadow = false;
+    this.readOutgoingMesh.frustumCulled = false;
+    this.readOutgoingMesh.matrixAutoUpdate = false;
 
     // 3D Hover Badges
     const spareBadgeCanvas = document.createElement('canvas');
@@ -346,6 +370,8 @@ export class PaperStackManager {
     this.blankTexture.needsUpdate = true;
     this.applyParchmentProps(this.blankSheetMesh.material as THREE.MeshStandardMaterial);
     this.applyParchmentProps(this.ejectMesh.material as THREE.MeshStandardMaterial);
+    this.applyParchmentProps(this.readActiveMesh.material as THREE.MeshStandardMaterial);
+    this.applyParchmentProps(this.readOutgoingMesh.material as THREE.MeshStandardMaterial);
   }
 
   private createSheetMaterial(
@@ -389,6 +415,8 @@ export class PaperStackManager {
 
     scene.add(this.blankSheetMesh);
     scene.add(this.ejectMesh);
+    scene.add(this.readActiveMesh);
+    scene.add(this.readOutgoingMesh);
     scene.add(this.spareHoverBadge);
     scene.add(this.readHoverBadge);
     scene.add(this.prevArrowMesh);
@@ -594,12 +622,24 @@ export class PaperStackManager {
   }
 
   private parkPageAtRest(page: StoredPage): void {
+    page.hoverOffset = 0;
     page.mesh.position.copy(page.restPos);
     page.mesh.quaternion.copy(page.restQuat);
     page.mesh.scale.copy(this.unitScale);
     page.material.emissiveIntensity = 0.0;
     page.mesh.updateMatrix();
     page.mesh.updateMatrixWorld(true);
+  }
+
+  private setDisplayMeshTexture(
+    mesh: THREE.Mesh,
+    tex: THREE.CanvasTexture,
+    emissiveIntensity: number
+  ): void {
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    mat.map = tex;
+    mat.emissiveMap = tex;
+    mat.emissiveIntensity = emissiveIntensity;
   }
 
   public openPageForReading(pageId: number, camera: THREE.Camera): void {
@@ -610,17 +650,15 @@ export class PaperStackManager {
     const page = this.pages[clampedIdx];
     if (!page) return;
 
-    if (this.outgoingPageIndex >= 0) {
-      const out = this.pages[this.outgoingPageIndex];
-      if (out) this.parkPageAtRest(out);
-      this.outgoingPageIndex = -1;
+    if (this.liftedDeskIndex >= 0 && this.liftedDeskIndex !== clampedIdx) {
+      const prevLifted = this.pages[this.liftedDeskIndex];
+      if (prevLifted) {
+        this.parkPageAtRest(prevLifted);
+        prevLifted.mesh.visible = true;
+      }
     }
 
-    if (this.readingPageIndex >= 0 && this.readingPageIndex !== clampedIdx) {
-      const prev = this.pages[this.readingPageIndex];
-      if (prev) this.parkPageAtRest(prev);
-    }
-
+    this.liftedDeskIndex = clampedIdx;
     this.readingPageIndex = clampedIdx;
     this.hoveredKind = 'none';
     this.hoveredPageIndex = null;
@@ -631,6 +669,18 @@ export class PaperStackManager {
     this.readAnimStartPos.copy(page.mesh.position);
     this.readAnimStartQuat.copy(page.mesh.quaternion);
     this.readAnimStartScale.copy(page.mesh.scale);
+
+    // Hide only the lifted desk sheet; transfer its visuals cleanly to readActiveMesh
+    page.mesh.visible = false;
+    this.setDisplayMeshTexture(this.readActiveMesh, page.texture, 0.0);
+    this.readActiveMesh.position.copy(this.readAnimStartPos);
+    this.readActiveMesh.quaternion.copy(this.readAnimStartQuat);
+    this.readActiveMesh.scale.copy(this.readAnimStartScale);
+    this.readActiveMesh.updateMatrix();
+    this.readActiveMesh.updateMatrixWorld(true);
+    this.readActiveMesh.visible = true;
+    this.readOutgoingMesh.visible = false;
+
     this.computeCameraReadingPose(camera);
     this.updateCounterLabel();
 
@@ -641,16 +691,14 @@ export class PaperStackManager {
   public closeReading(): void {
     if (this.readStage === 'idle' || this.readStage === 'returning') return;
 
-    if (this.outgoingPageIndex >= 0) {
-      const out = this.pages[this.outgoingPageIndex];
-      if (out) this.parkPageAtRest(out);
-      this.outgoingPageIndex = -1;
-    }
+    this.readOutgoingMesh.visible = false;
 
-    const page = this.pages[this.readingPageIndex];
-    if (!page) {
+    const liftedPage = this.pages[this.liftedDeskIndex];
+    if (!liftedPage) {
+      this.readActiveMesh.visible = false;
       this.readStage = 'idle';
       this.readingPageIndex = -1;
+      this.liftedDeskIndex = -1;
       if (this.onReadingChange) this.onReadingChange(false);
       return;
     }
@@ -658,36 +706,57 @@ export class PaperStackManager {
     this.hoveredArrowDir = 0;
     this.readStage = 'returning';
     this.readElapsed = 0;
-    this.readAnimStartPos.copy(page.mesh.position);
-    this.readAnimStartQuat.copy(page.mesh.quaternion);
-    this.readAnimStartScale.copy(page.mesh.scale);
+    this.readAnimStartPos.copy(this.readActiveMesh.position);
+    this.readAnimStartQuat.copy(this.readActiveMesh.quaternion);
+    this.readAnimStartScale.copy(this.readActiveMesh.scale);
     this.sound.playPaperFlip();
   }
 
   public stepReadingPage(delta: number, camera: THREE.Camera): void {
     if (this.pages.length <= 1 || this.readStage === 'idle' || this.readStage === 'returning') return;
 
-    if (this.outgoingPageIndex >= 0) {
-      const oldOut = this.pages[this.outgoingPageIndex];
-      if (oldOut) this.parkPageAtRest(oldOut);
-      this.outgoingPageIndex = -1;
-    }
+    this.computeCameraReadingPose(camera);
 
     const n = this.pages.length;
     const prevIdx = this.readingPageIndex;
     const nextIdx = ((prevIdx + delta) % n + n) % n;
+    const prevPage = this.pages[prevIdx];
+    const incoming = this.pages[nextIdx];
+    if (!incoming) return;
 
-    this.outgoingPageIndex = prevIdx;
-    this.readingPageIndex = nextIdx;
     this.slideDir = delta > 0 ? 1 : -1;
+    this.readingPageIndex = nextIdx;
     this.readStage = 'sliding';
     this.readElapsed = 0;
 
-    this.computeCameraReadingPose(camera);
-    const incoming = this.pages[nextIdx];
-    if (incoming) {
-      incoming.mesh.visible = true;
-    }
+    // Transfer current active sheet pose/texture onto dedicated outgoing mesh (zero pop)
+    this.readOutStartPos.copy(this.readActiveMesh.position);
+    this.readOutStartQuat.copy(this.readActiveMesh.quaternion);
+    this.readOutStartScale.copy(this.readActiveMesh.scale);
+    const activeMat = this.readActiveMesh.material as THREE.MeshStandardMaterial;
+    this.readOutStartEmissive = activeMat.emissiveIntensity;
+
+    const outTex = prevPage ? prevPage.texture : (activeMat.map as THREE.CanvasTexture);
+    this.setDisplayMeshTexture(this.readOutgoingMesh, outTex, this.readOutStartEmissive);
+    this.readOutgoingMesh.position.copy(this.readOutStartPos);
+    this.readOutgoingMesh.quaternion.copy(this.readOutStartQuat);
+    this.readOutgoingMesh.scale.copy(this.readOutStartScale);
+    this.readOutgoingMesh.updateMatrix();
+    this.readOutgoingMesh.updateMatrixWorld(true);
+    this.readOutgoingMesh.visible = true;
+
+    // Pre-position incoming sheet strictly off-screen BEFORE showing it (zero 1-frame flicker)
+    this.setDisplayMeshTexture(this.readActiveMesh, incoming.texture, 0.26);
+    this.readActiveMesh.position
+      .copy(this.readCamTargetPos)
+      .addScaledVector(this.tmpRight, this.slideDir * this.readSlideOffset);
+    this.tmpTiltQuat.setFromAxisAngle(this.tmpYAxis, this.slideDir * 0.14);
+    this.readActiveMesh.quaternion.copy(this.readCamTargetQuat).multiply(this.tmpTiltQuat);
+    this.readActiveMesh.scale.setScalar(this.readCamTargetScale.x * 0.90);
+    this.readActiveMesh.updateMatrix();
+    this.readActiveMesh.updateMatrixWorld(true);
+    this.readActiveMesh.visible = true;
+
     this.updateCounterLabel();
     this.sound.playPaperFlip();
   }
@@ -702,11 +771,15 @@ export class PaperStackManager {
       .addScaledVector(this.tmpFwd, 2.40)
       .addScaledVector(this.tmpUp, -0.02);
     this.readCamTargetQuat.copy(camera.quaternion);
+    let visHalfW = 1.72;
     let fitScale = 0.58;
     if (camera instanceof THREE.PerspectiveCamera) {
-      const visHalfW = 2.40 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * camera.aspect;
+      visHalfW = 2.40 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * camera.aspect;
       fitScale = Math.min(0.58, (visHalfW * 0.86) / (SHEET_W * 0.5));
     }
+    this.readVisHalfW = visHalfW;
+    const pageHalfW = SHEET_W * 0.5 * fitScale;
+    this.readSlideOffset = visHalfW + pageHalfW + 0.32;
     this.readCamTargetScale.set(fitScale, fitScale, fitScale);
   }
 
@@ -844,10 +917,16 @@ export class PaperStackManager {
     this.prevArrowScale += (tPrevScale - this.prevArrowScale) * (1 - Math.exp(-18 * dt));
     this.nextArrowScale += (tNextScale - this.nextArrowScale) * (1 - Math.exp(-18 * dt));
 
+    const arrowOffsetX = Math.min(
+      0.80,
+      Math.max(SHEET_W * 0.5 * this.readCamTargetScale.x + 0.04, this.readVisHalfW - 0.14)
+    );
+    const counterOffsetY = -(SHEET_H * 0.5 * this.readCamTargetScale.x + 0.08);
+
     this.prevArrowMesh.position
       .copy(camera.position)
       .addScaledVector(this.tmpFwd, 2.34)
-      .addScaledVector(this.tmpRight, -0.80)
+      .addScaledVector(this.tmpRight, -arrowOffsetX)
       .addScaledVector(this.tmpUp, -0.02);
     this.prevArrowMesh.quaternion.copy(camera.quaternion);
     this.prevArrowMesh.scale.setScalar(this.prevArrowScale);
@@ -857,7 +936,7 @@ export class PaperStackManager {
     this.nextArrowMesh.position
       .copy(camera.position)
       .addScaledVector(this.tmpFwd, 2.34)
-      .addScaledVector(this.tmpRight, 0.80)
+      .addScaledVector(this.tmpRight, arrowOffsetX)
       .addScaledVector(this.tmpUp, -0.02);
     this.nextArrowMesh.quaternion.copy(camera.quaternion);
     this.nextArrowMesh.scale.setScalar(this.nextArrowScale);
@@ -867,7 +946,7 @@ export class PaperStackManager {
     this.counterSprite.position
       .copy(camera.position)
       .addScaledVector(this.tmpFwd, 2.34)
-      .addScaledVector(this.tmpUp, -0.875);
+      .addScaledVector(this.tmpUp, counterOffsetY);
   }
 
   public update(dt: number, camera: THREE.Camera): void {
@@ -986,83 +1065,119 @@ export class PaperStackManager {
       }
     }
 
-    // 2. Reading Mode Flight / Directional Left-Right Slide / Return
+    // 2. Reading Mode Flight / Directional Off-Screen Slide / Return (using dedicated display meshes)
     if (this.readStage !== 'idle' && this.readingPageIndex >= 0) {
-      const page = this.pages[this.readingPageIndex];
-      if (!page) {
+      const liftedPage = this.pages[this.liftedDeskIndex];
+      const activeMat = this.readActiveMesh.material as THREE.MeshStandardMaterial;
+      const outMat = this.readOutgoingMesh.material as THREE.MeshStandardMaterial;
+
+      if (!liftedPage) {
+        this.readActiveMesh.visible = false;
+        this.readOutgoingMesh.visible = false;
         this.readStage = 'idle';
         this.readingPageIndex = -1;
-        this.outgoingPageIndex = -1;
+        this.liftedDeskIndex = -1;
       } else if (this.readStage === 'lifting') {
         this.readElapsed += clampedDt;
         const u = Math.min(1, this.readElapsed / 0.36);
         const ease = 1 - Math.pow(1 - u, 3);
         this.computeCameraReadingPose(camera);
-        page.mesh.position.lerpVectors(this.readAnimStartPos, this.readCamTargetPos, ease);
-        page.mesh.quaternion.slerpQuaternions(this.readAnimStartQuat, this.readCamTargetQuat, ease);
-        page.mesh.scale.lerpVectors(this.readAnimStartScale, this.readCamTargetScale, ease);
-        page.material.emissiveIntensity = THREE.MathUtils.lerp(0.0, 0.26, ease);
-        page.mesh.updateMatrix();
-        page.mesh.updateMatrixWorld(true);
+        this.readActiveMesh.position.lerpVectors(this.readAnimStartPos, this.readCamTargetPos, ease);
+        this.readActiveMesh.quaternion.slerpQuaternions(
+          this.readAnimStartQuat,
+          this.readCamTargetQuat,
+          ease
+        );
+        this.readActiveMesh.scale.lerpVectors(this.readAnimStartScale, this.readCamTargetScale, ease);
+        activeMat.emissiveIntensity = THREE.MathUtils.lerp(0.0, 0.26, ease);
+        this.readActiveMesh.updateMatrix();
+        this.readActiveMesh.updateMatrixWorld(true);
         if (u >= 1) {
           this.readStage = 'open';
         }
       } else if (this.readStage === 'open') {
         this.computeCameraReadingPose(camera);
-        page.mesh.position.copy(this.readCamTargetPos);
-        page.mesh.quaternion.copy(this.readCamTargetQuat);
-        page.mesh.scale.copy(this.readCamTargetScale);
-        page.mesh.updateMatrix();
-        page.mesh.updateMatrixWorld(true);
+        this.readActiveMesh.position.copy(this.readCamTargetPos);
+        this.readActiveMesh.quaternion.copy(this.readCamTargetQuat);
+        this.readActiveMesh.scale.copy(this.readCamTargetScale);
+        this.readActiveMesh.updateMatrix();
+        this.readActiveMesh.updateMatrixWorld(true);
       } else if (this.readStage === 'sliding') {
         this.readElapsed += clampedDt;
         const u = Math.min(1, this.readElapsed / 0.34);
         const ease = 1 - Math.pow(1 - u, 3);
         this.computeCameraReadingPose(camera);
+        const targetScale = this.readCamTargetScale.x;
 
-        const outPage = this.outgoingPageIndex >= 0 ? this.pages[this.outgoingPageIndex] : null;
-        if (outPage) {
-          outPage.mesh.position
+        if (this.readOutgoingMesh.visible) {
+          this.tmpPos
             .copy(this.readCamTargetPos)
-            .addScaledVector(this.tmpRight, -this.slideDir * 1.85 * ease);
-          this.tmpTiltQuat.setFromAxisAngle(this.tmpYAxis, -this.slideDir * 0.16 * ease);
-          outPage.mesh.quaternion.copy(this.readCamTargetQuat).multiply(this.tmpTiltQuat);
-          outPage.mesh.scale.setScalar(THREE.MathUtils.lerp(0.58, 0.44, ease));
-          outPage.material.emissiveIntensity = THREE.MathUtils.lerp(0.26, 0.0, ease);
-          outPage.mesh.updateMatrix();
-          outPage.mesh.updateMatrixWorld(true);
+            .addScaledVector(this.tmpRight, -this.slideDir * this.readSlideOffset);
+          this.readOutgoingMesh.position.lerpVectors(this.readOutStartPos, this.tmpPos, ease);
+          this.tmpTiltQuat.setFromAxisAngle(this.tmpYAxis, -this.slideDir * 0.14 * ease);
+          this.readOutgoingMesh.quaternion
+            .copy(this.readCamTargetQuat)
+            .multiply(this.tmpTiltQuat);
+          this.readOutgoingMesh.scale.setScalar(
+            THREE.MathUtils.lerp(this.readOutStartScale.x, targetScale * 0.88, ease)
+          );
+          outMat.emissiveIntensity = THREE.MathUtils.lerp(this.readOutStartEmissive, 0.10, ease);
+          this.readOutgoingMesh.updateMatrix();
+          this.readOutgoingMesh.updateMatrixWorld(true);
         }
 
-        page.mesh.position
+        this.readActiveMesh.position
           .copy(this.readCamTargetPos)
-          .addScaledVector(this.tmpRight, this.slideDir * 1.85 * (1 - ease));
-        this.tmpTiltQuat.setFromAxisAngle(this.tmpYAxis, this.slideDir * 0.16 * (1 - ease));
-        page.mesh.quaternion.copy(this.readCamTargetQuat).multiply(this.tmpTiltQuat);
-        page.mesh.scale.setScalar(THREE.MathUtils.lerp(0.48, 0.58, ease));
-        page.material.emissiveIntensity = THREE.MathUtils.lerp(0.14, 0.26, ease);
-        page.mesh.updateMatrix();
-        page.mesh.updateMatrixWorld(true);
+          .addScaledVector(this.tmpRight, this.slideDir * this.readSlideOffset * (1 - ease));
+        this.tmpTiltQuat.setFromAxisAngle(this.tmpYAxis, this.slideDir * 0.14 * (1 - ease));
+        this.readActiveMesh.quaternion.copy(this.readCamTargetQuat).multiply(this.tmpTiltQuat);
+        this.readActiveMesh.scale.setScalar(
+          THREE.MathUtils.lerp(targetScale * 0.90, targetScale, ease)
+        );
+        activeMat.emissiveIntensity = 0.26;
+        this.readActiveMesh.updateMatrix();
+        this.readActiveMesh.updateMatrixWorld(true);
 
         if (u >= 1) {
-          if (outPage) {
-            this.parkPageAtRest(outPage);
-          }
-          this.outgoingPageIndex = -1;
+          this.readOutgoingMesh.visible = false;
           this.readStage = 'open';
         }
       } else if (this.readStage === 'returning') {
         this.readElapsed += clampedDt;
         const u = Math.min(1, this.readElapsed / 0.34);
         const ease = 1 - Math.pow(1 - u, 3);
-        page.mesh.position.lerpVectors(this.readAnimStartPos, page.restPos, ease);
-        page.mesh.quaternion.slerpQuaternions(this.readAnimStartQuat, page.restQuat, ease);
-        page.mesh.scale.lerpVectors(this.readAnimStartScale, this.unitScale, ease);
-        page.material.emissiveIntensity = THREE.MathUtils.lerp(0.26, 0.0, ease);
-        page.mesh.updateMatrix();
-        page.mesh.updateMatrixWorld(true);
+        this.readActiveMesh.position.lerpVectors(this.readAnimStartPos, liftedPage.restPos, ease);
+        this.readActiveMesh.quaternion.slerpQuaternions(
+          this.readAnimStartQuat,
+          liftedPage.restQuat,
+          ease
+        );
+        this.readActiveMesh.scale.lerpVectors(this.readAnimStartScale, this.unitScale, ease);
+        activeMat.emissiveIntensity = THREE.MathUtils.lerp(0.26, 0.0, ease);
+        this.readActiveMesh.updateMatrix();
+        this.readActiveMesh.updateMatrixWorld(true);
         if (u >= 1) {
+          const activePage = this.pages[this.readingPageIndex];
+          if (activePage && activePage !== liftedPage) {
+            const tmpPos = activePage.restPos.clone();
+            const tmpQuat = activePage.restQuat.clone();
+            activePage.restPos.copy(liftedPage.restPos);
+            activePage.restQuat.copy(liftedPage.restQuat);
+            liftedPage.restPos.copy(tmpPos);
+            liftedPage.restQuat.copy(tmpQuat);
+            this.parkPageAtRest(activePage);
+            this.parkPageAtRest(liftedPage);
+            activePage.mesh.visible = true;
+            liftedPage.mesh.visible = true;
+          } else {
+            this.parkPageAtRest(liftedPage);
+            liftedPage.mesh.visible = true;
+          }
+          this.readActiveMesh.visible = false;
+          this.readOutgoingMesh.visible = false;
           this.readStage = 'idle';
           this.readingPageIndex = -1;
+          this.liftedDeskIndex = -1;
           if (this.onReadingChange) this.onReadingChange(false);
         }
       }
@@ -1070,10 +1185,9 @@ export class PaperStackManager {
 
     // 3. Tactile Hover Lift on Resting Finished Papers
     for (const p of this.pages) {
-      if (this.readStage !== 'idle' && (p.index === this.readingPageIndex || p.index === this.outgoingPageIndex)) {
+      if (this.readStage !== 'idle' || !p.mesh.visible) {
         continue;
       }
-      if (!p.mesh.visible) continue;
       const targetHover = this.hoveredPageIndex === p.index ? 0.032 : 0;
       if (Math.abs(targetHover - p.hoverOffset) > 0.0004) {
         p.hoverOffset += (targetHover - p.hoverOffset) * (1 - Math.exp(-16 * clampedDt));

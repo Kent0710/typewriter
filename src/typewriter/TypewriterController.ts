@@ -40,6 +40,7 @@ export class TypewriterController {
   private readonly paper: PaperSystem;
   private readonly paperStack: PaperStackManager;
   private mechanicallyActive = false;
+  private wasReading = false;
 
   public root: THREE.Object3D | null = null;
   private activeCamera: THREE.Camera | null = null;
@@ -921,8 +922,13 @@ export class TypewriterController {
       this.platen.rotation.x = -deltaFeed / this.cfg.platenR;
     }
 
-    if (this.paperStack.isSwapping() || this.paperStack.isReading()) {
+    if (this.paperStack.isSwapping()) {
       active = true;
+    }
+    const readingNow = this.paperStack.isReading();
+    if (readingNow !== this.wasReading) {
+      active = true;
+      this.wasReading = readingNow;
     }
     this.mechanicallyActive = active;
   }
